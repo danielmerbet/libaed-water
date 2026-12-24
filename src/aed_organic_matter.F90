@@ -902,7 +902,11 @@ SUBROUTINE aed_calculate_organic_matter(data,column,layer_idx)
 
    !---------------------------------------------------------------------------+
    !# Set temporal derivatives : OXIDANTS
-   doc_min_aerobic   = doc_mineralisation * (oxy/(data%Kdom_minerl+oxy))
+   !# GLM4-AED3 patch (om_aerobic_fraction): doc_mineralisation already carries R_dom's oxygen factor
+   !# f_oxy = oxy/(K+oxy) + f_an*K/(K+oxy); its aerobic share is (oxy/(K+oxy))/f_oxy. Multiplying by oxy/(K+oxy)
+   !# applied the oxygen factor twice, so at low oxygen part of the aerobic mineralisation used no oxygen.
+   doc_min_aerobic   = doc_mineralisation * (oxy/(data%Kdom_minerl+oxy)) / &
+                       MAX(1e-12, oxy/(data%Kdom_minerl+oxy) + data%f_an*data%Kdom_minerl/(data%Kdom_minerl+oxy))
    doc_min_anaerobic = doc_mineralisation - doc_min_aerobic
 
    fnit = one_; ffe = one_; fso4 = one_
