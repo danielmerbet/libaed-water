@@ -284,7 +284,11 @@ SUBROUTINE aed_zooplankton_load_params(data, dbase, count, list)
                               zoop_param(list(i))%zoop_name,       &
                               'mmolC/m**3', 'zooplankton',         &
                               zoop_param(list(i))%zoop_initial,    &
-                              minimum=zoop_param(list(i))%min_zoo)
+                              minimum=zero_)
+       !# GLM4-AED3 patch (zoo_min_mass): min_zoo is kept as the biological floor (no respiration or
+       !# mortality at or below it, see aed_calculate_zooplankton), but is no longer the variable's
+       !# repair minimum: with repair_state, the clip back up to min_zoo after each small overshoot
+       !# created C, N and P (closed lake: +3.7 % total P in 2 years).
     ENDDO
 !
     DEALLOCATE(zoop_param)
@@ -452,6 +456,7 @@ SUBROUTINE aed_calculate_zooplankton(data,column,layer_idx)
    AED_REAL           :: grazing_n, grazing_p !Grazing on nutrients
    AED_REAL           :: pon_excr, pop_excr, poc_excr !POM excretion rates
    AED_REAL           :: don_excr, dop_excr, doc_excr, delta_C !DOM excretion rates
+   AED_REAL :: delta_C_lim   ! GLM4-AED3 patch (zoo_min_mass)
 !
 !-------------------------------------------------------------------------------
 !BEGIN
@@ -511,10 +516,15 @@ SUBROUTINE aed_calculate_zooplankton(data,column,layer_idx)
       food = grazing * zoo
       IF (Ctotal_prey < data%zoops(zoop_i)%num_prey * data%zoops(zoop_i)%Cmin_grz_zoo ) THEN
          food = zero_
-         grazing = food / zoo
+         grazing = zero_
       ELSEIF (food > Ctotal_prey - data%zoops(zoop_i)%num_prey * data%zoops(zoop_i)%Cmin_grz_zoo ) THEN
          food = Ctotal_prey - data%zoops(zoop_i)%num_prey * data%zoops(zoop_i)%Cmin_grz_zoo
-         grazing = food / zoo
+         ! zoo can be 0 now that repair no longer lifts it to min_zoo: 0/0 gave NaN (GLM lake_79, 1910)
+         IF (zoo > zero_) THEN
+            grazing = food / zoo
+         ELSE
+            grazing = zero_
+         ENDIF
       ENDIF
 
 
@@ -626,33 +636,20 @@ SUBROUTINE aed_calculate_zooplankton(data,column,layer_idx)
       don_excr = grazing_n - pon_excr - delta_C * data%zoops(zoop_i)%INC_zoo
       dop_excr = grazing_p - pop_excr - delta_C * data%zoops(zoop_i)%IPC_zoo
 
-      !If nutrients are limiting then must excrete doc to maintain balance
-      IF ((don_excr < zero_) .AND. (dop_excr < zero_)) THEN
-         !Determine which nutrient is more limiting
-         IF ((data%zoops(zoop_i)%INC_zoo * (grazing_n - pon_excr) - delta_C) .GT. &
-            (data%zoops(zoop_i)%IPC_zoo * (grazing_p - pop_excr) - delta_C)) THEN
-             don_excr = zero_
-             doc_excr =  (grazing_n - pon_excr) / data%zoops(zoop_i)%INC_zoo - delta_C
-             delta_C = delta_C - doc_excr
-             dop_excr = grazing_p - pop_excr - delta_C*data%zoops(zoop_i)%IPC_zoo
-         ELSE
-             dop_excr = zero_
-             doc_excr = (grazing_p - pop_excr) / data%zoops(zoop_i)%IPC_zoo - delta_C
-             delta_C = delta_C - doc_excr
-             don_excr = grazing_n - pon_excr - delta_C*data%zoops(zoop_i)%INC_zoo
-         ENDIF
-      ELSEIF (don_excr < zero_) THEN !nitrogen limited
-         don_excr = zero_
-         doc_excr = (grazing_n - pon_excr) / data%zoops(zoop_i)%INC_zoo - delta_C
-         delta_C = delta_C - doc_excr
-         dop_excr = grazing_p - pop_excr - delta_C*data%zoops(zoop_i)%IPC_zoo
-      ELSEIF (dop_excr < zero_) THEN !phosphorus limited
-         dop_excr = zero_
-         doc_excr = (grazing_p - pop_excr) / data%zoops(zoop_i)%IPC_zoo - delta_C
-         delta_C = delta_C - doc_excr
-         don_excr = grazing_n - pon_excr - delta_C*data%zoops(zoop_i)%INC_zoo
-      ELSE !just excrete nutrients no need to balance c
-          doc_excr = zero_
+      !# GLM4-AED3 patch (zoo_min_mass): growth is limited by whichever of C, N and P allows the
+      !# least zooplankton carbon at the fixed INC_zoo/IPC_zoo; the surplus carbon is excreted as DOC and
+      !# the surplus N and P as DON/DOP, so every excretion is >= 0. The original branches compared
+      !# INC*(N gain) - delta_C with IPC*(P gain) - delta_C (multiplying where the C equivalent divides),
+      !# so they could pick the less limiting nutrient; the other excretion then went negative, drawing
+      !# DON/DOP below zero, and repair_state created mass.
+      doc_excr = zero_
+      IF (don_excr < zero_ .OR. dop_excr < zero_) THEN
+         delta_C_lim = MIN(delta_C, (grazing_n - pon_excr) / data%zoops(zoop_i)%INC_zoo, &
+                                    (grazing_p - pop_excr) / data%zoops(zoop_i)%IPC_zoo)
+         doc_excr = delta_C - delta_C_lim
+         delta_C  = delta_C_lim
+         don_excr = MAX(zero_, grazing_n - pon_excr - delta_C * data%zoops(zoop_i)%INC_zoo)
+         dop_excr = MAX(zero_, grazing_p - pop_excr - delta_C * data%zoops(zoop_i)%IPC_zoo)
       ENDIF
 
       !write(*,"(4X,'limitations (f_T,f_Salinity): ',2F8.2)")f_T,f_Salinity
@@ -663,8 +660,11 @@ SUBROUTINE aed_calculate_zooplankton(data,column,layer_idx)
 
       ! Zooplankton production / losses in mmolC/s
 
-      _FLUX_VAR_(data%id_zoo(zoop_i)) = _FLUX_VAR_(data%id_zoo(zoop_i))        &
-                +  ((data%zoops(zoop_i)%fassim_zoo * grazing - respiration - mortality)*zoo)
+      !# GLM4-AED3 patch (zoo_min_mass): grow by delta_C, i.e. net of the carbon excreted as DOC
+      !# (doc_excr) when food N or P is short. It added the unreduced growth, so the doc_excr carbon was
+      !# counted twice (zooplankton + DOC) and the zooplankton N and P (INC/IPC_zoo * zoo) of that growth
+      !# came from nowhere (closed lake, P-limited: +8 % total P in 100 days).
+      _FLUX_VAR_(data%id_zoo(zoop_i)) = _FLUX_VAR_(data%id_zoo(zoop_i)) + delta_C
 
       IF( data%simZoopFeedback ) THEN
          ! Now take food grazed by zooplankton from food pools in mmolC/s
