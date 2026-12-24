@@ -475,9 +475,10 @@ PURE AED_REAL FUNCTION aed_oxygen_fp(altitude,air_temp)
 
   p_vap = zero_
   IF( air_temp > zero_ ) THEN
-     IF (((-216961.*(1./(air_temp))-3840.7)*(1./(air_temp))+16.4754) > &
+     !# GLM4-AED3 patch (oxygen_vapour_kelvin): Benson & Krause water vapour pressure needs kelvin
+     IF (((-216961.*(1./(air_temp+273.15))-3840.7)*(1./(air_temp+273.15))+16.4754) > &
                                               1+MINEXPONENT(air_temp)/2) THEN
-       p_vap = exp((-216961.*(1./(air_temp))-3840.7) * (1./(air_temp))+16.4754)
+       p_vap = exp((-216961.*(1./(air_temp+273.15))-3840.7) * (1./(air_temp+273.15))+16.4754)
      END IF
   END IF
 
