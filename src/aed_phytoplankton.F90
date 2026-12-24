@@ -1051,35 +1051,38 @@ SUBROUTINE aed_calculate_phytoplankton(data,column,layer_idx)
    ! cup   - c available
    ! rsiup - Si available
 
+   !# GLM4-AED3 patch (phyto_uptake_limit): uptake rates are negative, so sum()*dtlim was <= 0 and
+   !# 'upTot >= available' never held: uptake was never limited to what is there (the state then went
+   !# below zero and was reset to its minimum, creating mass). The rescaling also divided by dtlim twice.
    IF (data%do_Puptake) THEN
-      upTot = sum(puptake(:,1))*dtlim
+      upTot = -sum(puptake(:,1))*dtlim   ! GLM4-AED3 patch (phyto_uptake_limit): uptakes are negative
       IF ( abs(upTot) > 1.e-10 .and. upTot >= pup ) THEN
          DO phy_i=1,data%num_phytos
-            puptake(phy_i,1) = (pup*0.99/dtlim) * (puptake(phy_i,1)/upTot)
+            puptake(phy_i,1) = puptake(phy_i,1) * (pup*0.99/upTot)
          ENDDO
       ENDIF
    ENDIF
 
    IF (data%do_Nuptake) THEN
-      upTot = sum(nuptake(:,1))*dtlim
+      upTot = -sum(nuptake(:,1))*dtlim   ! GLM4-AED3 patch (phyto_uptake_limit): uptakes are negative
       IF ( abs(upTot) > 1.e-10 .and. upTot >= no3up ) THEN
          DO phy_i=1,data%num_phytos
-            nuptake(phy_i,1) = (no3up*0.99/dtlim) * (nuptake(phy_i,1)/upTot)
+            nuptake(phy_i,1) = nuptake(phy_i,1) * (no3up*0.99/upTot)
          ENDDO
       ENDIF
 
-      upTot = sum(nuptake(:,2))*dtlim
+      upTot = -sum(nuptake(:,2))*dtlim   ! GLM4-AED3 patch (phyto_uptake_limit): uptakes are negative
       IF ( abs(upTot) > 1.e-10 .and. upTot >= nh4up ) THEN
          DO phy_i=1,data%num_phytos
-            nuptake(phy_i,2) = (nh4up*0.99/dtlim) * (nuptake(phy_i,2)/upTot)
+            nuptake(phy_i,2) = nuptake(phy_i,2) * (nh4up*0.99/upTot)
          ENDDO
       ENDIF
    ENDIF
    IF (data%do_Cuptake) THEN
-      upTot = sum(cuptake)*dtlim
+      upTot = -sum(cuptake)*dtlim   ! GLM4-AED3 patch (phyto_uptake_limit): uptakes are negative
       IF ( abs(upTot) > 1.e-10 .and. upTot >= cup ) THEN
          DO phy_i=1,data%num_phytos
-            cuptake(phy_i) = (cup*0.99/dtlim) * (cuptake(phy_i)/upTot)
+            cuptake(phy_i) = cuptake(phy_i) * (cup*0.99/upTot)
          ENDDO
       ENDIF
    ENDIF
@@ -1087,10 +1090,10 @@ SUBROUTINE aed_calculate_phytoplankton(data,column,layer_idx)
 !     !
 !  ENDIF
    IF (data%do_Siuptake) THEN
-      upTot = sum(siuptake)*dtlim
+      upTot = -sum(siuptake)*dtlim   ! GLM4-AED3 patch (phyto_uptake_limit): uptakes are negative
       IF ( abs(upTot) > 1.e-10 .and. upTot >= rsiup ) THEN
          DO phy_i=1,data%num_phytos
-            siuptake(phy_i) = (rsiup*0.99/dtlim) * (siuptake(phy_i)/upTot)
+            siuptake(phy_i) = siuptake(phy_i) * (rsiup*0.99/upTot)
          ENDDO
       ENDIF
    ENDIF
