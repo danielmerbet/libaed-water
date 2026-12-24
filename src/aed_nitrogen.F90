@@ -75,6 +75,7 @@ MODULE aed_nitrogen
       AED_REAL :: Knitrif,Kdenit,Kanmx_nit,Kanmx_amm,Kdnra_oxy
       AED_REAL :: Kpart_ammox, Kin_deamm, Rno2o2, Rnh4o2, Rnh4no2
       AED_REAL :: theta_nitrif,theta_denit,theta_sed_amm,theta_sed_nit
+      AED_REAL :: Cpore_amm   ! GLM4-AED3 patch
       AED_REAL :: Fsed_amm,Fsed_nit,Fsed_n2o,Fsed_no2,Ksed_amm,Ksed_nit,Ksed_n2o
       AED_REAL :: atm_din_dd, atm_din_conc, atm_pn_dd, f_dindep_nox
       AED_REAL :: K_sal,S0
@@ -168,6 +169,7 @@ SUBROUTINE aed_define_nitrogen(data, namlst)
    AED_REAL          :: Ksed_n2o      = 30.0
    AED_REAL          :: Ksed_no2      = 30.0
    AED_REAL          :: theta_sed_amm = 1.0
+   AED_REAL          :: Cpore_amm     = zero_  ! pore-water NH4 (mmol N/m3), 0 = no limit (GLM4-AED3 patch)
    AED_REAL          :: theta_sed_nit = 1.0
    AED_REAL          :: atm_n2o       = 0.32*1e-6 !## recent atmospheric N2O conc (in ppm)
    AED_REAL          :: atm_din_dd    = zero_
@@ -219,7 +221,7 @@ SUBROUTINE aed_define_nitrogen(data, namlst)
                 Rnitrif,Rdenit,Fsed_amm,Fsed_nit,                              &
                 Knitrif,Kdenit,Ksed_amm,Ksed_nit,                              &
                 Kpart_ammox, Kin_deamm, Rno2o2, Rnh4o2, Rnh4no2,               &
-                theta_nitrif,theta_denit,theta_sed_amm,theta_sed_nit,          &
+                theta_nitrif,theta_denit,theta_sed_amm,theta_sed_nit,Cpore_amm,&
                 nitrif_reactant_variable,denit_product_variable,nitrif_ph_variable,&
                 Fsed_amm_variable,Fsed_nit_variable,Fsed_n2o_variable,Fsed_no2_variable,&
                 simN2O, atm_n2o, oxy_lim, Rn2o, Fsed_n2o, Ksed_n2o, n2o_piston_model,&
@@ -291,6 +293,7 @@ SUBROUTINE aed_define_nitrogen(data, namlst)
    data%Ksed_nit         = Ksed_nit
    data%Ksed_n2o         = Ksed_n2o
    data%theta_sed_amm    = MIN(MAX(0.5,theta_sed_amm),1.5)
+   data%Cpore_amm        = Cpore_amm
    data%theta_sed_nit    = MIN(MAX(0.5,theta_sed_nit),1.5)
 
    data%simDryDeposition = simDryDeposition
@@ -759,6 +762,12 @@ SUBROUTINE aed_calculate_benthic_nitrogen(data,column,layer_idx)
      nit_flux = Fsed_nit
      IF( data%simN2O>0 ) n2o_flux = Fsed_n2o
    ENDIF
+
+   ! GLM4-AED3 patch (pore-water limit): release from the sediment is diffusion from the pore water, so it
+   ! slows as the bottom water approaches the pore-water concentration: flux * MAX(0, 1 - C/Cpore).
+   ! Cpore_* = 0 (default) switches it off.
+   IF (data%Cpore_amm > zero_ .AND. amm_flux > zero_) &
+      amm_flux = amm_flux * MAX(zero_, one_ - _STATE_VAR_(data%id_amm)/data%Cpore_amm)
 
    !-----------------------------------------------
    ! Set bottom fluxes for the pelagic (mmol N/m2/sec)
