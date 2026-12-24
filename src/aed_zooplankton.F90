@@ -74,6 +74,11 @@ MODULE aed_zooplankton
       INTEGER  :: id_DOupttarget
       INTEGER  :: id_tem, id_sal, id_oxy
       INTEGER  :: id_grz,id_resp,id_mort
+      !# GLM4-AED3 patch (zoo_rest_eggs): resting-egg bank in the sediment
+      INTEGER  :: id_egg(MAX_ZOOP_TYPES)
+      INTEGER  :: id_egg_prod, id_egg_hatch, id_egg_loss
+      LOGICAL  :: simEggBank
+      AED_REAL :: w_egg, R_hatch, T_hatch, dT_hatch, R_egg_loss
 
 
       !# Model parameters
@@ -86,6 +91,7 @@ MODULE aed_zooplankton
      CONTAINS
          PROCEDURE :: define            => aed_define_zooplankton
          PROCEDURE :: calculate         => aed_calculate_zooplankton
+         PROCEDURE :: calculate_benthic => aed_calculate_benthic_zooplankton
 !        PROCEDURE :: mobility          => aed_mobility_zooplankton
 !        PROCEDURE :: light_extinction  => aed_light_extinction_zooplankton
 !        PROCEDURE :: delete            => aed_delete_zooplankton
@@ -328,6 +334,14 @@ SUBROUTINE aed_define_zooplankton(data, namlst)
    CHARACTER(len=128) :: dbase='aed_zoop_pars.nml'
 
    LOGICAL  :: simZoopFeedback = .TRUE.
+   !# GLM4-AED3 patch (zoo_rest_eggs): resting-egg bank (off by default: output unchanged)
+   LOGICAL  :: simEggBank = .FALSE.
+   AED_REAL :: egg_initial = 0.5      ! initial egg bank (mmolC/m2 of sediment)
+   AED_REAL :: w_egg = 0.01           ! egg deposition velocity (m/d): flux = w_egg*(zoo - min_zoo)
+   AED_REAL :: R_hatch = 0.002        ! hatching rate of the egg bank at full cue (/d)
+   AED_REAL :: T_hatch = 10.          ! hatching temperature (degC, bottom water)
+   AED_REAL :: dT_hatch = 1.          ! width of the temperature cue (degC)
+   AED_REAL :: R_egg_loss = 0.00027   ! loss of viability (/d, ~10 yr) -> particulate organic matter
 ! %% From Module Globals
 !  INTEGER  :: diag_level = 10                ! 0 = no diagnostic outputs
 !                                             !     except diagnostics required by
@@ -341,7 +355,8 @@ SUBROUTINE aed_define_zooplankton(data, namlst)
    NAMELIST /aed_zooplankton/ num_zoops, the_zoops, &
                     dn_target_variable, pn_target_variable, dp_target_variable, &
                     pp_target_variable, dc_target_variable, pc_target_variable, &
-                    dbase, simZoopFeedback, diag_level
+                    dbase, simZoopFeedback, diag_level, &
+                    simEggBank, egg_initial, w_egg, R_hatch, T_hatch, dT_hatch, R_egg_loss
 !-----------------------------------------------------------------------
 !BEGIN
    print *,"        aed_zooplankton configuration"
@@ -423,6 +438,32 @@ SUBROUTINE aed_define_zooplankton(data, namlst)
       data%id_grz  = aed_define_diag_variable('grz','mmolC/m**3/d', 'net zooplankton grazing')
       data%id_resp = aed_define_diag_variable('resp','mmolC/m**3/d','net zooplankton respiration')
       data%id_mort = aed_define_diag_variable('mort','mmolC/m**3/d','net zooplankton mortality')
+   ENDIF
+
+   !# GLM4-AED3 patch (zoo_rest_eggs): resting eggs (ephippia) in the sediment, one sheet variable
+   !# per group: made from the biomass above min_zoo in the water over the sediment, hatched back
+   !# into that water when the bottom water is warm and oxic, slowly losing viability to POM.
+   !# C, N and P are conserved (eggs keep the group's INC_zoo/IPC_zoo).
+   data%simEggBank = simEggBank
+   data%id_egg = 0
+   data%id_egg_prod = 0 ; data%id_egg_hatch = 0 ; data%id_egg_loss = 0
+   IF (simEggBank) THEN
+      data%w_egg      = w_egg/secs_per_day
+      data%R_hatch    = R_hatch/secs_per_day
+      data%T_hatch    = T_hatch
+      data%dT_hatch   = MAX(dT_hatch, 0.01)
+      data%R_egg_loss = R_egg_loss/secs_per_day
+      DO zoop_i = 1,data%num_zoops
+         data%id_egg(zoop_i) = aed_define_sheet_variable(TRIM(data%zoops(zoop_i)%zoop_name)//'_egg', &
+                               'mmolC/m**2', 'zooplankton resting eggs in the sediment',           &
+                               egg_initial, minimum=zero_)
+      ENDDO
+      data%id_egg_prod  = aed_define_sheet_diag_variable('egg_prod', 'mmolC/m**2/d', &
+                                                         'resting-egg production (water to sediment)')
+      data%id_egg_hatch = aed_define_sheet_diag_variable('egg_hatch','mmolC/m**2/d', &
+                                                         'resting-egg hatching (sediment to water)')
+      data%id_egg_loss  = aed_define_sheet_diag_variable('egg_loss', 'mmolC/m**2/d', &
+                                                         'resting eggs losing viability (to POM)')
    ENDIF
 
    ! Register environmental dependencies
@@ -729,6 +770,70 @@ SUBROUTINE aed_calculate_zooplankton(data,column,layer_idx)
    IF (data%id_resp>0) _DIAG_VAR_(data%id_resp) = _DIAG_VAR_(data%id_resp) * secs_per_day
    IF (data%id_mort>0) _DIAG_VAR_(data%id_mort) = _DIAG_VAR_(data%id_mort) * secs_per_day
 END SUBROUTINE aed_calculate_zooplankton
+!+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+
+
+!###############################################################################
+SUBROUTINE aed_calculate_benthic_zooplankton(data,column,layer_idx)
+!-------------------------------------------------------------------------------
+! GLM4-AED3 patch (zoo_rest_eggs): resting-egg bank of each zooplankton group.
+! Units per sediment area (mmolC/m2/s); the host spreads the water fluxes over the
+! water in contact with the sediment (zone). Egg-bank balance after Caceres (1997, PNAS
+! 94:9171): production, hatching, loss of viability. Hatching cues: temperature
+! (Vandekerkhove et al. 2005, Freshw. Biol. 50:96) and oxygen in the bottom water.
+!   production P = w_egg * MAX(0, zoo - min_zoo)          (eggs sink to the sediment)
+!   hatching   H = R_hatch * f_T * f_O * egg,  f_T = (1 + tanh((T - T_hatch)/dT_hatch))/2,
+!                                              f_O = MIN(1, oxy/DOmin_zoo)
+!   loss       L = R_egg_loss * egg                     (to POC, PON, POP)
+!   d egg/dt = P - H - L ;  zooplankton in the water over the sediment: + H - P
+!-------------------------------------------------------------------------------
+!ARGUMENTS
+   CLASS (aed_zooplankton_data_t),INTENT(in) :: data
+   TYPE (aed_column_t),INTENT(inout) :: column(:)
+   INTEGER,INTENT(in) :: layer_idx
+!
+!LOCALS
+   INTEGER  :: zoop_i
+   AED_REAL :: zoo, egg, temp, oxy, f_T, f_O
+   AED_REAL :: prod, hatch, loss, sum_prod, sum_hatch, sum_loss
+!
+!-------------------------------------------------------------------------------
+!BEGIN
+   IF (.NOT. data%simEggBank) RETURN
+
+   temp = _STATE_VAR_(data%id_tem)
+   oxy  = _STATE_VAR_(data%id_oxy)
+   sum_prod = zero_ ; sum_hatch = zero_ ; sum_loss = zero_
+
+   DO zoop_i=1,data%num_zoops
+      zoo = _STATE_VAR_(data%id_zoo(zoop_i))
+      egg = MAX(zero_, _STATE_VAR_S_(data%id_egg(zoop_i)))
+
+      f_T = 0.5 * (one_ + TANH((temp - data%T_hatch) / data%dT_hatch))
+      f_O = one_
+      IF (data%zoops(zoop_i)%DOmin_zoo > zero_) &
+         f_O = MIN(one_, MAX(zero_, oxy / data%zoops(zoop_i)%DOmin_zoo))
+
+      prod  = data%w_egg * MAX(zero_, zoo - data%zoops(zoop_i)%min_zoo)
+      hatch = data%R_hatch * f_T * f_O * egg
+      loss  = data%R_egg_loss * egg
+
+      _FLUX_VAR_B_(data%id_egg(zoop_i)) = _FLUX_VAR_B_(data%id_egg(zoop_i)) + prod - hatch - loss
+      _FLUX_VAR_(data%id_zoo(zoop_i))   = _FLUX_VAR_(data%id_zoo(zoop_i)) + hatch - prod
+
+      ! eggs that lose viability become particulate organic matter (if linked; otherwise buried)
+      IF (data%simPCexcr) _FLUX_VAR_(data%id_Cmorttarget) = _FLUX_VAR_(data%id_Cmorttarget) + loss
+      IF (data%simPNexcr) _FLUX_VAR_(data%id_Nmorttarget) = _FLUX_VAR_(data%id_Nmorttarget) &
+                                                          + loss * data%zoops(zoop_i)%INC_zoo
+      IF (data%simPPexcr) _FLUX_VAR_(data%id_Pmorttarget) = _FLUX_VAR_(data%id_Pmorttarget) &
+                                                          + loss * data%zoops(zoop_i)%IPC_zoo
+      sum_prod = sum_prod + prod ; sum_hatch = sum_hatch + hatch ; sum_loss = sum_loss + loss
+   ENDDO
+
+   IF (data%id_egg_prod  > 0) _DIAG_VAR_S_(data%id_egg_prod)  = sum_prod  * secs_per_day
+   IF (data%id_egg_hatch > 0) _DIAG_VAR_S_(data%id_egg_hatch) = sum_hatch * secs_per_day
+   IF (data%id_egg_loss  > 0) _DIAG_VAR_S_(data%id_egg_loss)  = sum_loss  * secs_per_day
+END SUBROUTINE aed_calculate_benthic_zooplankton
 !+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
 
 
