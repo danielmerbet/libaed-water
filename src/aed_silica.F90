@@ -64,6 +64,7 @@ MODULE aed_silica
 
       !# Model parameters
       AED_REAL :: Fsed_rsi,Ksed_rsi,theta_sed_rsi
+      AED_REAL :: Cpore_rsi   ! GLM4-AED3 patch
       LOGICAL  :: use_oxy,use_sed_model
 
      CONTAINS
@@ -113,6 +114,7 @@ SUBROUTINE aed_define_silica(data, namlst)
    AED_REAL          :: Fsed_rsi = 3.5
    AED_REAL          :: Ksed_rsi = 30.0
    AED_REAL          :: theta_sed_rsi = 1.0
+   AED_REAL          :: Cpore_rsi = zero_  ! pore-water Si (mmol Si/m3), 0 = no limit (GLM4-AED3 patch)
    CHARACTER(len=64) :: silica_reactant_variable=''
    CHARACTER(len=64) :: Fsed_rsi_variable=''
 ! %% From Module Globals
@@ -126,6 +128,7 @@ SUBROUTINE aed_define_silica(data, namlst)
 !  %% END NAMELIST   %%  /aed_silica/
 
    NAMELIST /aed_silica/ rsi_initial,rsi_min,rsi_max,Fsed_rsi,Ksed_rsi,theta_sed_rsi, &
+                         Cpore_rsi,                                         &
                          silica_reactant_variable,Fsed_rsi_variable, diag_level
 !
 !-------------------------------------------------------------------------------
@@ -142,6 +145,7 @@ SUBROUTINE aed_define_silica(data, namlst)
    data%Fsed_rsi  = Fsed_rsi/secs_per_day
    data%Ksed_rsi  = Ksed_rsi
    data%theta_sed_rsi = theta_sed_rsi
+   data%Cpore_rsi = Cpore_rsi
    data%use_oxy = silica_reactant_variable .NE. '' !This means oxygen module switched on
 
    ! Register state variables
@@ -245,6 +249,11 @@ SUBROUTINE aed_calculate_benthic_silica(data,column,layer_idx)
      Fsed_rsi = data%Fsed_rsi * MIN(3.,fDO * fT)
    ENDIF
    rsi_flux = Fsed_rsi
+   ! GLM4-AED3 patch (pore-water limit): release from the sediment is diffusion from the pore water, so it
+   ! slows as the bottom water approaches the pore-water concentration: flux * MAX(0, 1 - C/Cpore).
+   ! Cpore_* = 0 (default) switches it off.
+   IF (data%Cpore_rsi > zero_ .AND. rsi_flux > zero_) &
+      rsi_flux = rsi_flux * MAX(zero_, one_ - _STATE_VAR_(data%id_rsi)/data%Cpore_rsi)
 
    ! Set bottom fluxes for the pelagic (change per surface area per second)
    _FLUX_VAR_(data%id_rsi) = _FLUX_VAR_(data%id_rsi) + (rsi_flux)

@@ -88,6 +88,7 @@ MODULE aed_carbon
 
       !# Model parameters
       AED_REAL :: Fsed_dic, Ksed_dic, theta_sed_dic
+      AED_REAL :: Cpore_dic, Cpore_ch4   ! GLM4-AED3 patch
       AED_REAL :: Fsed_ch4, Ksed_ch4, theta_sed_ch4, Fsed_ch4_ebb
       AED_REAL :: Rch4ox, Kch4ox, vTch4ox
       AED_REAL :: atm_co2, atm_ch4, ionic
@@ -147,6 +148,8 @@ SUBROUTINE aed_define_carbon(data, namlst)
    AED_REAL          :: Fsed_dic         = 0.0
    AED_REAL          :: Ksed_dic         = 30.0
    AED_REAL          :: theta_sed_dic    = 1.0
+   AED_REAL          :: Cpore_dic        = zero_  ! pore-water DIC (mmol C/m3), 0 = no limit (GLM4-AED3 patch)
+   AED_REAL          :: Cpore_ch4        = zero_  ! pore-water CH4 (mmol C/m3), 0 = no limit (GLM4-AED3 patch)
    CHARACTER(len=64) :: Fsed_dic_variable=''
    AED_REAL          :: Fsed_ch4         = 0.0
    AED_REAL          :: Ksed_ch4         = 30.0
@@ -211,6 +214,7 @@ SUBROUTINE aed_define_carbon(data, namlst)
                          methane_reactant_variable, simCH4,                    &
                          Fsed_dic,Ksed_dic,theta_sed_dic,Fsed_dic_variable,    &
                          Fsed_ch4,Ksed_ch4,theta_sed_ch4,Fsed_ch4_variable,    &
+                         Cpore_dic,Cpore_ch4,                                  &
                          atm_co2,atm_ch4,                                      &
                          co2_piston_model, ch4_piston_model,                   &
                          co2_model, alk_mode, ebb_model,                       &
@@ -252,6 +256,8 @@ SUBROUTINE aed_define_carbon(data, namlst)
    data%Fsed_dic         = Fsed_dic/secs_per_day
    data%Ksed_dic         = Ksed_dic
    data%theta_sed_dic    = theta_sed_dic
+   data%Cpore_dic        = Cpore_dic
+   data%Cpore_ch4        = Cpore_ch4
    data%ionic            = ionic
    data%co2_model        = co2_model
    data%alk_mode         = alk_mode
@@ -806,6 +812,16 @@ SUBROUTINE aed_calculate_benthic_carbon(data,column,layer_idx)
   !   ENDIF
   ! ENDIF
 
+
+   ! GLM4-AED3 patch (pore-water limit): release from the sediment is diffusion from the pore water, so it
+   ! slows as the bottom water approaches the pore-water concentration: flux * MAX(0, 1 - C/Cpore).
+   ! Cpore_* = 0 (default) switches it off.
+   IF (data%Cpore_dic > zero_ .AND. dic_flux > zero_) &
+      dic_flux = dic_flux * MAX(zero_, one_ - _STATE_VAR_(data%id_dic)/data%Cpore_dic)
+   IF (data%simCH4) THEN
+      IF (data%Cpore_ch4 > zero_ .AND. ch4_flux > zero_) &
+         ch4_flux = ch4_flux * MAX(zero_, one_ - _STATE_VAR_(data%id_ch4)/data%Cpore_ch4)
+   ENDIF
 
    ! Set bottom fluxes for the pelagic (flux per surface area, per second)
    ! Increment sediment flux value into derivative of water column variable

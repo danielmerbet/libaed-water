@@ -74,6 +74,7 @@ MODULE aed_phosphorus
 
       !# Model parameters
       AED_REAL :: Fsed_frp,Ksed_frp,theta_sed_frp             ! Benthic
+      AED_REAL :: Cpore_frp   ! GLM4-AED3 patch
       AED_REAL :: atm_pip_dd, atm_frp_conc                    ! Deposition
       AED_REAL :: Kpo4p, Kadsratio, Qmax, theta_Kpo4, K_sal   ! Adsoprtion
       AED_REAL :: w_po4ads                                    ! Sedimentation
@@ -133,6 +134,7 @@ SUBROUTINE aed_define_phosphorus(data, namlst)
    AED_REAL          :: Fsed_frp      = 3.5
    AED_REAL          :: Ksed_frp      = 30.0
    AED_REAL          :: theta_sed_frp = 1.05
+   AED_REAL          :: Cpore_frp     = zero_  ! pore-water PO4 (mmol P/m3), 0 = no limit (GLM4-AED3 patch)
    CHARACTER(len=64) :: phosphorus_reactant_variable=''
    CHARACTER(len=64) :: Fsed_frp_variable=''
    ! Adsorption
@@ -168,6 +170,7 @@ SUBROUTINE aed_define_phosphorus(data, namlst)
 
    NAMELIST /aed_phosphorus/ frp_initial,frp_min,frp_max,                      &
                             Fsed_frp,Ksed_frp,theta_sed_frp,Fsed_frp_variable, &
+                            Cpore_frp,                                         &
                             phosphorus_reactant_variable,                      &
                             simPO4Adsorption,PO4AdsorptionModel,               &
                             ads_use_external_tss,frp_ads_particle_link,        &
@@ -192,6 +195,7 @@ SUBROUTINE aed_define_phosphorus(data, namlst)
    data%Fsed_frp             = Fsed_frp/secs_per_day
    data%Ksed_frp             = Ksed_frp
    data%theta_sed_frp        = theta_sed_frp
+   data%Cpore_frp            = Cpore_frp
    data%simPO4Adsorption     = simPO4Adsorption
    data%ads_use_external_tss = ads_use_external_tss
    data%PO4AdsorptionModel   = PO4AdsorptionModel
@@ -502,6 +506,11 @@ SUBROUTINE aed_calculate_benthic_phosphorus(data,column,layer_idx)
    !    Fsed_frp = data%Fsed_frp
    !ENDIF
    frp_flux = Fsed_frp
+   ! GLM4-AED3 patch (pore-water limit): release from the sediment is diffusion from the pore water, so it
+   ! slows as the bottom water approaches the pore-water concentration: flux * MAX(0, 1 - C/Cpore).
+   ! Cpore_* = 0 (default) switches it off.
+   IF (data%Cpore_frp > zero_ .AND. frp_flux > zero_) &
+      frp_flux = frp_flux * MAX(zero_, one_ - _STATE_VAR_(data%id_frp)/data%Cpore_frp)
 
    ! Set bottom fluxes for the pelagic (change per surface area per second)
    _FLUX_VAR_(data%id_frp) = _FLUX_VAR_(data%id_frp) + frp_flux
